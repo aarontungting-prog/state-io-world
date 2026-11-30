@@ -34,6 +34,7 @@ const MIME_TYPES = {
 
 // Active rooms: Map<roomCode, { room: Object, clients: Map<clientId, WsClient> }>
 const rooms = new Map();
+const ROOM_CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
 
 /* ============================================================================
  * Minimal Spec-Compliant RFC 6455 WebSocket Connection Wrapper (Zero Deps)
@@ -69,6 +70,7 @@ class WsClient {
     this.closed = false;
     this.buffer = Buffer.alloc(0);
     this.fragChunks = [];
+    socket.setNoDelay(true);
 
     socket.on('data', (chunk) => this._onData(chunk));
     socket.on('close', () => this._cleanup());
@@ -125,6 +127,7 @@ class WsClient {
         offset += 8;
       }
 
+      if (!masked || payloadLen > 2 * 1024 * 1024) { this.close(); return; }
       const maskLen = masked ? 4 : 0;
       if (this.buffer.length < offset + maskLen + payloadLen) return;
 
@@ -208,7 +211,9 @@ function destroyRoom(code, excludeClient = null) {
 function handleWsMessage(client, msg) {
   if (!msg || typeof msg !== 'object') return;
   const { type, payload, senderId } = msg;
-  if (senderId) client.clientId = senderId;
+  if (typeof senderId !== 'string' || !/^u_[a-z0-9]{7,24}$/.test(senderId)) return;
+  if (client.clientId && client.clientId !== senderId) return;
+  client.clientId = senderId;
 
   if (type === 'PING') {
     client.sendJson({ type: 'PONG', ts: Date.now() });
@@ -222,8 +227,16 @@ function handleWsMessage(client, msg) {
 
   if (type === 'CREATE_ROOM') {
     const room = payload?.room;
-    if (!room || !room.code) return;
-    if (client.roomCode && client.roomCode !== room.code) destroyRoom(client.roomCode, client);
+    if (!room || !ROOM_CODE_RE.test(room.code) || room.hostId !== client.clientId || !Array.isArray(room.players) || !room.players.some(p => p.id === client.clientId && p.isHost)) return;
+    if (rooms.has(room.code)) {
+      client.sendJson({ type: 'CREATE_ERROR', payload: { error: '房號重複，請重新建立房間' } });
+      return;
+    }
+    if (client.roomCode) {
+      const previous = rooms.get(client.roomCode);
+      if (previous?.room.hostId === client.clientId) destroyRoom(client.roomCode, client);
+      else previous?.clients.delete(client.clientId);
+    }
     client.roomCode = room.code;
     const clients = new Map();
     clients.set(client.clientId, client);
@@ -234,6 +247,7 @@ function handleWsMessage(client, msg) {
 
   if (type === 'JOIN_ROOM') {
     const code = String(payload?.code || '').trim().toUpperCase();
+    if (!ROOM_CODE_RE.test(code)) return;
     const entry = rooms.get(code);
     if (!entry || !entry.room) {
       client.sendJson({ type: 'JOIN_ERROR', payload: { code, error: `找不到線上房號「${code}」（或該房間已關閉）` } });
@@ -245,6 +259,15 @@ function handleWsMessage(client, msg) {
     }
     if (entry.room.players.length >= (entry.room.maxPlayers || 249)) {
       client.sendJson({ type: 'JOIN_ERROR', payload: { code, error: `房間已滿 (${entry.room.maxPlayers} 人)` } });
+      return;
+    }
+    if (client.roomCode && client.roomCode !== code) {
+      client.sendJson({ type: 'JOIN_ERROR', payload: { code, error: '請先離開目前房間' } });
+      return;
+    }
+    const existing = entry.clients.get(client.clientId);
+    if (existing && existing !== client) {
+      client.sendJson({ type: 'JOIN_ERROR', payload: { code, error: '玩家識別碼已在房間中' } });
       return;
     }
     client.roomCode = code;
@@ -268,22 +291,32 @@ function handleWsMessage(client, msg) {
     const room = payload;
     if (!room || !room.code) return;
     const entry = rooms.get(room.code);
-    if (!entry) return;
+    if (!entry || client.roomCode !== room.code || entry.clients.get(client.clientId) !== client || entry.room.hostId !== client.clientId || room.hostId !== client.clientId) return;
     entry.room = room;
     broadcastToRoom(room.code, { type: 'ROOM_SYNC', senderId: client.clientId, payload: room }, client);
     return;
   }
 
   if (type === 'ROOM_DESTROYED') {
-    const code = payload?.code || client.roomCode;
-    if (code) destroyRoom(code, client);
+    const code = client.roomCode;
+    if (code && rooms.get(code)?.room.hostId === client.clientId) destroyRoom(code, client);
+    return;
+  }
+
+  if (type === 'GUEST_LEFT') {
+    const code = client.roomCode;
+    const entry = rooms.get(code);
+    if (!entry || entry.room.hostId === client.clientId) return;
+    entry.clients.delete(client.clientId);
+    client.roomCode = null;
+    entry.clients.get(entry.room.hostId)?.sendJson({ type: 'GUEST_LEFT', senderId: client.clientId, payload: { code, playerId: client.clientId } });
     return;
   }
 
   if (type === 'CLIENT_INTENT') {
-    const code = payload?.roomCode || client.roomCode;
+    const code = client.roomCode;
     const entry = rooms.get(code);
-    if (!entry || !entry.room) return;
+    if (!entry || !entry.room || payload?.roomCode !== code || entry.clients.get(client.clientId) !== client || entry.room.hostId === client.clientId) return;
     const hostClient = entry.clients.get(entry.room.hostId);
     if (hostClient) {
       hostClient.sendJson({ type: 'CLIENT_INTENT', senderId: client.clientId, payload });
@@ -292,8 +325,15 @@ function handleWsMessage(client, msg) {
   }
 
   if (type === 'GAME_ACTION') {
-    const code = payload?.roomCode || client.roomCode;
-    if (!code) return;
+    const code = client.roomCode;
+    const entry = rooms.get(code);
+    if (!entry || entry.clients.get(client.clientId) !== client || payload?.roomCode !== code || !entry.room.players.some(p => p.id === client.clientId)) return;
+    const hostOnly = new Set(['MATCH_BEGIN', 'SPAWNS_FINALIZED', 'STATE_SYNC']);
+    if (hostOnly.has(payload.kind) && entry.room.hostId !== client.clientId) return;
+    if (payload.kind === 'DISPATCH' || payload.kind === 'SKILL_USE') {
+      const player = entry.room.players.find(p => p.id === client.clientId);
+      if (payload.faction !== player.faction && entry.room.hostId !== client.clientId) return;
+    }
     broadcastToRoom(code, { type: 'GAME_ACTION', senderId: client.clientId, payload }, client);
     return;
   }
@@ -341,7 +381,8 @@ const server = http.createServer((req, res) => {
 
   const safeRel = path.normalize(urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, ''));
   const filePath = path.resolve(ROOT_DIR, safeRel);
-  if (!filePath.startsWith(ROOT_DIR)) {
+  const relativePath = path.relative(ROOT_DIR, filePath);
+  if (relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
     res.writeHead(403); res.end('Forbidden'); return;
   }
 
@@ -359,6 +400,7 @@ const server = http.createServer((req, res) => {
 });
 
 server.on('upgrade', (req, socket) => {
+  if ((req.url || '').split('?')[0] !== '/ws') { socket.destroy(); return; }
   const upgrade = (req.headers.upgrade || '').toLowerCase();
   const key = req.headers['sec-websocket-key'];
   if (upgrade !== 'websocket' || !key) {

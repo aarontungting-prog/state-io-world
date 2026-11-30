@@ -2955,10 +2955,10 @@
 
         updateAI(dt);
 
-        // Periodic lightweight Host authoritative sync (every 2.0s) so mobile 4G/5G & desktop stay 100% locked!
+        // Host state correction every second; player actions still relay immediately.
         if (state.sessionType === 'multiplayer' && state.mpPhase === 'playing' && mpManager.isHost() && mpManager.activeTransport !== 'local') {
           state.mpSyncTimer += rawDt;
-          if (state.mpSyncTimer >= 2.0) {
+          if (state.mpSyncTimer >= 1.0) {
             state.mpSyncTimer = 0;
             const packed = [];
             for (const t of state.territories) {

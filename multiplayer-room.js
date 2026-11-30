@@ -126,6 +126,7 @@
       this.ws = null;
       this.wsPingTimer = null;
       this._pendingWsJoin = null;
+      this._pendingWsCreate = null;
 
       // PeerJS (WebRTC P2P) state
       this.peer = null;
@@ -468,6 +469,17 @@
             this._pendingWsJoin = null;
             rej(new Error('伺服器連線已中斷'));
           }
+          if (this._pendingWsCreate) {
+            const rejectCreate = this._pendingWsCreate.reject;
+            this._pendingWsCreate = null;
+            rejectCreate(new Error('建房時伺服器連線已中斷'));
+          }
+          if (this.room && this.activeTransport === 'ws') {
+            const oldCode = this.room.code;
+            this.room = null;
+            this.destroyListeners.forEach(fn => { try { fn(oldCode); } catch {} });
+            this._emitRoom();
+          }
         };
       });
     }
@@ -721,6 +733,20 @@
         return;
       }
 
+      if (type === 'ROOM_CREATED' && this._pendingWsCreate && payload?.code === this._pendingWsCreate.code) {
+        const resolve = this._pendingWsCreate.resolve;
+        this._pendingWsCreate = null;
+        resolve(true);
+        return;
+      }
+
+      if (type === 'CREATE_ERROR' && this._pendingWsCreate) {
+        const reject = this._pendingWsCreate.reject;
+        this._pendingWsCreate = null;
+        reject(new Error(payload?.error || '建立房間失敗'));
+        return;
+      }
+
       if (type === 'GUEST_JOIN_REQUEST') {
         if (!this.room || !this.isHost()) return;
         const replyErr = (error) => {
@@ -915,8 +941,19 @@
       if (this.activeTransport === 'ws') {
         try {
           await this._ensureWsConnected(true);
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              this._pendingWsCreate = null;
+              reject(new Error('建立房間逾時，請重試'));
+            }, 8000);
+            this._pendingWsCreate = {
+              code,
+              resolve: () => { clearTimeout(timer); resolve(); },
+              reject: (err) => { clearTimeout(timer); reject(err); }
+            };
+            this._broadcast('CREATE_ROOM', { room: freshRoom });
+          });
           this.room = freshRoom;
-          this._broadcast('CREATE_ROOM', { room: this.room });
           this._emitRoom();
           return { ok: true, room: this.room, transport: 'ws' };
         } catch (err) {
@@ -1017,8 +1054,12 @@
       const wasHost = this.isHost();
 
       if (this.activeTransport === 'local') {
-        this._removeRoomFromStorage(code);
-        this._broadcast('ROOM_DESTROYED', { code });
+        if (wasHost) {
+          this._removeRoomFromStorage(code);
+          this._broadcast('ROOM_DESTROYED', { code });
+        } else {
+          this._broadcast('GUEST_LEFT', { code, playerId: this.clientId });
+        }
       } else if (wasHost) {
         this._broadcast('ROOM_DESTROYED', { code });
       } else {

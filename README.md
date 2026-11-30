@@ -1,0 +1,13 @@
+# GRAND CONQUEST 世界領土爭霸
+
+瀏覽器遊戲。`server.js` 同時提供遊戲頁面和 `/ws` WebSocket 房間連線，玩家可用房號或邀請連結跨裝置加入多人自訂對戰。
+
+## 本機執行
+
+需要 Node.js 16 以上。執行 `npm start`，開啟 `http://localhost:3000`。執行 `npm test` 驗證兩名玩家的建房、加入與訊息轉送。
+
+## 公開部署
+
+將此倉庫作為 Render Web Service 部署，Runtime 選 Node，Start Command 設為 `npm start`。同一個公開 `https://` 網址提供網頁及 `wss://` 連線，前端會自動偵測 `/api/health` 並使用同來源 WebSocket。
+
+多人房間只保存在目前執行中的伺服器記憶體。重啟或休眠會關閉房間，因此正式長時間對戰應使用不會休眠、單一實例的服務方案。遊戲操作即時轉送，伺服器每秒送一次戰局校準；實際延遲仍由玩家網路及部署區域決定。
