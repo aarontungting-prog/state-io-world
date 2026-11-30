@@ -70,6 +70,10 @@ test('two clients can create, join and relay actions while guests cannot replace
     assert.equal((await action).payload.kind, 'DISPATCH');
     outsider.send(JSON.stringify({ type: 'ROOM_DESTROYED', senderId: 'u_other12345', payload: { code: room.code } }));
     assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/rooms`)).json()).rooms.length, 1);
+    const destroyed = waitFor(guest, 'ROOM_DESTROYED');
+    host.close();
+    assert.equal((await destroyed).payload.code, room.code);
+    assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/health`)).json()).rooms, 0);
   } finally {
     sockets.forEach(socket => socket.close());
     server.kill();

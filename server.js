@@ -34,6 +34,7 @@ const MIME_TYPES = {
 
 // Active rooms: Map<roomCode, { room: Object, clients: Map<clientId, WsClient> }>
 const rooms = new Map();
+const connectedClients = new Set();
 const ROOM_CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
 
 /* ============================================================================
@@ -70,6 +71,8 @@ class WsClient {
     this.closed = false;
     this.buffer = Buffer.alloc(0);
     this.fragChunks = [];
+    this.lastMessageAt = Date.now();
+    connectedClients.add(this);
     socket.setNoDelay(true);
 
     socket.on('data', (chunk) => this._onData(chunk));
@@ -100,10 +103,12 @@ class WsClient {
   _cleanup() {
     if (this.closed) return;
     this.closed = true;
+    connectedClients.delete(this);
     try { this.onClose(this); } catch {}
   }
 
   _onData(chunk) {
+    this.lastMessageAt = Date.now();
     this.buffer = Buffer.concat([this.buffer, chunk]);
     // Safety guard against oversized malicious frames (> 2MB)
     if (this.buffer.length > 2 * 1024 * 1024) { this.close(); return; }
@@ -165,6 +170,16 @@ class WsClient {
     }
   }
 }
+
+// Browser tabs can disappear without a clean TCP close. The client sends PING
+// every 25 seconds; expire silent connections so abandoned rooms are removed.
+const staleClientTimer = setInterval(() => {
+  const cutoff = Date.now() - 90_000;
+  for (const client of connectedClients) {
+    if (client.lastMessageAt < cutoff) client.close();
+  }
+}, 30_000);
+staleClientTimer.unref();
 
 /* ============================================================================
  * Room Relay Logic
