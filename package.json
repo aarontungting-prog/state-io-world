@@ -1,0 +1,12 @@
+{
+  "name": "grand-conquest-world",
+  "version": "10.0.0",
+  "description": "GRAND CONQUEST 世界領土爭霸 — 零依賴靜態網頁與跨裝置即時 WebSocket 連線伺服器",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=16.0.0"
+  }
+}
