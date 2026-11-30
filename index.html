@@ -4664,7 +4664,7 @@
         if (action.kind === 'MATCH_BEGIN' && mpManager.room) launchMultiplayerMatch(mpManager.room);
         else if (action.kind === 'SPAWNS_FINALIZED' && state.sessionType === 'multiplayer' && state.mpPhase === 'spawn_pick') finalizeSpawnsAndBeginCombat(action.spawns);
         else if (action.kind === 'STATE_SYNC' && state.sessionType === 'multiplayer' && state.mpPhase === 'playing') applyRemoteStateSync(action.snapshot);
-        else if (action.kind === 'DISPATCH' && state.sessionType === 'multiplayer' && state.mpPhase === 'playing') issueDispatch(action.fromIdx, action.toIdx, action.keepReserve || 0, action.ratio, true);
+        else if (action.kind === 'DISPATCH' && state.sessionType === 'multiplayer' && state.mpPhase === 'playing' && state.territories[action.fromIdx]?.owner === action.faction) issueDispatch(action.fromIdx, action.toIdx, action.keepReserve || 0, action.ratio, true);
         else if (action.kind === 'SKILL_USE' && state.sessionType === 'multiplayer' && state.mpPhase === 'playing') executeSkillForFaction(action.faction, action.skillId);
         else if (action.kind === 'SPAWN_PICKED' && state.mpPhase === 'spawn_pick') updateSpawnBannerUI();
       });

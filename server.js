@@ -346,6 +346,7 @@ function handleWsMessage(client, msg) {
     const hostOnly = new Set(['MATCH_BEGIN', 'SPAWNS_FINALIZED', 'STATE_SYNC']);
     if (hostOnly.has(payload.kind) && entry.room.hostId !== client.clientId) return;
     if (payload.kind === 'DISPATCH' || payload.kind === 'SKILL_USE') {
+      if (entry.room.phase !== 'playing') return;
       const player = entry.room.players.find(p => p.id === client.clientId);
       if (payload.faction !== player.faction && entry.room.hostId !== client.clientId) return;
     }

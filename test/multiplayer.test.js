@@ -65,11 +65,15 @@ test('two clients can create, join and relay actions while guests cannot replace
     await new Promise(resolve => setTimeout(resolve, 80));
     assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/rooms`)).json()).rooms[0].phase, 'lobby');
 
+    room.phase = 'playing';
+    const playing = waitFor(guest, 'ROOM_SYNC');
+    host.send(JSON.stringify({ type: 'ROOM_SYNC', senderId: room.hostId, payload: room }));
+    await playing;
     const action = waitFor(host, 'GAME_ACTION');
     guest.send(JSON.stringify({ type: 'GAME_ACTION', senderId: 'u_guest12345', payload: { roomCode: room.code, kind: 'DISPATCH', faction: 'coral_red', fromIdx: 1, toIdx: 2 } }));
     assert.equal((await action).payload.kind, 'DISPATCH');
     outsider.send(JSON.stringify({ type: 'ROOM_DESTROYED', senderId: 'u_other12345', payload: { code: room.code } }));
-    assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/rooms`)).json()).rooms.length, 1);
+    assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/health`)).json()).rooms, 1);
     const destroyed = waitFor(guest, 'ROOM_DESTROYED');
     host.close();
     assert.equal((await destroyed).payload.code, room.code);
