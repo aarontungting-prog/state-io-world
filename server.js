@@ -19,6 +19,30 @@ const os = require('os');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const ROOT_DIR = __dirname;
+const HOST_DISCONNECT_GRACE_MS = Math.max(0, Number(process.env.HOST_DISCONNECT_GRACE_MS ?? 20_000));
+const GUEST_DISCONNECT_GRACE_MS = Math.max(0, Number(process.env.GUEST_DISCONNECT_GRACE_MS ?? 15_000));
+
+const PUBLIC_ROOT_FILES = new Set([
+  'index.html',
+  'game.css',
+  'manifest.json',
+  'icon.svg',
+  'home-map.webp',
+  'flags.js',
+  'maps-data.js',
+  'world-adm-engine.js',
+  'campaigns-data.js',
+  'multiplayer-room.js'
+]);
+
+function isAllowedPublicPath(relPath) {
+  const posix = relPath.split(path.sep).join('/');
+  if (!posix || posix.startsWith('..') || path.isAbsolute(relPath)) return false;
+  if (posix.split('/').some(seg => !seg || seg.startsWith('.'))) return false;
+  if (PUBLIC_ROOT_FILES.has(posix)) return true;
+  if (posix.startsWith('vendor/') && posix.split('/').length === 2) return true;
+  return false;
+}
 
 const MIME_TYPES = {
   '.webp': 'image/webp',
@@ -215,6 +239,11 @@ function broadcastToRoom(code, msg, excludeClient = null) {
 function destroyRoom(code, excludeClient = null) {
   const entry = rooms.get(code);
   if (!entry) return;
+  if (entry.hostGraceTimer) { clearTimeout(entry.hostGraceTimer); entry.hostGraceTimer = null; }
+  if (entry.guestGraceTimers) {
+    for (const timer of entry.guestGraceTimers.values()) clearTimeout(timer);
+    entry.guestGraceTimers.clear();
+  }
   for (const client of entry.clients.values()) {
     client.roomCode = null;
     if (client !== excludeClient) {
@@ -256,14 +285,66 @@ function handleWsMessage(client, msg) {
     client.roomCode = room.code;
     const clients = new Map();
     clients.set(client.clientId, client);
-    rooms.set(room.code, { room, clients });
+    rooms.set(room.code, { room, clients, hostGraceTimer: null, pendingJoins: [], guestGraceTimers: new Map() });
     client.sendJson({ type: 'ROOM_CREATED', payload: { code: room.code } });
+    return;
+  }
+
+  if (type === 'RECLAIM_ROOM') {
+    const code = String(payload?.code || '').trim().toUpperCase();
+    const entry = ROOM_CODE_RE.test(code) ? rooms.get(code) : null;
+    if (!entry || !entry.room || entry.room.hostId !== client.clientId) {
+      client.sendJson({ type: 'RECLAIM_ERROR', payload: { code, error: '房間已逾時關閉，請重新建立房間' } });
+      return;
+    }
+    if (entry.hostGraceTimer) { clearTimeout(entry.hostGraceTimer); entry.hostGraceTimer = null; }
+    client.roomCode = code;
+    entry.clients.set(client.clientId, client);
+    if (payload?.room && payload.room.code === code && payload.room.hostId === client.clientId) {
+      entry.room = payload.room;
+    }
+    client.sendJson({ type: 'ROOM_RECLAIMED', payload: { code, room: entry.room } });
+    // Sync only already-admitted players; queued guests wait for Host's ROOM_SYNC after GUEST_JOIN_REQUEST!
+    for (const [cid, c] of entry.clients.entries()) {
+      if (c !== client && entry.room.players.some(p => p.id === cid)) {
+        c.sendJson({ type: 'ROOM_SYNC', senderId: client.clientId, payload: entry.room });
+      }
+    }
+    // Flush any guests who requested to join while host was briefly switching apps (e.g. sharing link on LINE)
+    const queued = entry.pendingJoins.splice(0);
+    for (const reqItem of queued) {
+      if (entry.clients.get(reqItem.playerId) === reqItem.client && !reqItem.client.closed) {
+        client.sendJson({
+          type: 'GUEST_JOIN_REQUEST',
+          senderId: reqItem.playerId,
+          payload: { code, playerId: reqItem.playerId, name: reqItem.name }
+        });
+      }
+    }
+    return;
+  }
+
+  if (type === 'REJOIN_ROOM') {
+    const code = String(payload?.code || '').trim().toUpperCase();
+    const entry = ROOM_CODE_RE.test(code) ? rooms.get(code) : null;
+    if (!entry || !entry.room || !entry.room.players.some(p => p.id === client.clientId && !p.isBot)) {
+      client.sendJson({ type: 'RECLAIM_ERROR', payload: { code, error: '房間已關閉或已離開席位' } });
+      return;
+    }
+    const gTimer = entry.guestGraceTimers.get(client.clientId);
+    if (gTimer) { clearTimeout(gTimer); entry.guestGraceTimers.delete(client.clientId); }
+    client.roomCode = code;
+    entry.clients.set(client.clientId, client);
+    client.sendJson({ type: 'ROOM_SYNC', senderId: entry.room.hostId, payload: entry.room });
     return;
   }
 
   if (type === 'JOIN_ROOM') {
     const code = String(payload?.code || '').trim().toUpperCase();
-    if (!ROOM_CODE_RE.test(code)) return;
+    if (!ROOM_CODE_RE.test(code)) {
+      client.sendJson({ type: 'JOIN_ERROR', payload: { code, error: '房號格式不正確（請輸入 6 位英數字，不含 0/O/1/I）' } });
+      return;
+    }
     const entry = rooms.get(code);
     if (!entry || !entry.room) {
       client.sendJson({ type: 'JOIN_ERROR', payload: { code, error: `找不到線上房號「${code}」（或該房間已關閉）` } });
@@ -282,7 +363,7 @@ function handleWsMessage(client, msg) {
       return;
     }
     const existing = entry.clients.get(client.clientId);
-    if (existing && existing !== client) {
+    if (existing && existing !== client && !existing.closed) {
       client.sendJson({ type: 'JOIN_ERROR', payload: { code, error: '玩家識別碼已在房間中' } });
       return;
     }
@@ -296,6 +377,9 @@ function handleWsMessage(client, msg) {
         senderId: client.clientId,
         payload: { code, playerId: client.clientId, name: payload?.name || '玩家' }
       });
+    } else if (entry.hostGraceTimer && entry.pendingJoins.length < 16) {
+      // Host is briefly reconnecting (e.g. returning from sharing invite link on mobile) -> queue join briefly
+      entry.pendingJoins.push({ client, playerId: client.clientId, name: payload?.name || '玩家' });
     } else {
       destroyRoom(code);
       client.sendJson({ type: 'JOIN_ERROR', payload: { code, error: '房主已離線，房間已關閉' } });
@@ -361,19 +445,45 @@ function handleWsClose(client) {
   if (!code) return;
   const entry = rooms.get(code);
   if (!entry) return;
+  // If this client already reconnected on a newer socket, do NOT tear down their seat/room!
+  if (entry.clients.get(client.clientId) !== client) return;
   entry.clients.delete(client.clientId);
 
-  // Per game rules: if Host disconnects or leaves, destroy the room immediately!
+  // Explicit leaveRoom() already sends ROOM_DESTROYED (instant destroy).
+  // For unexpected socket drops (e.g. mobile switching to LINE to share invite link), keep a brief reconnect grace window!
   if (entry.room && entry.room.hostId === client.clientId) {
-    destroyRoom(code, client);
+    if (HOST_DISCONNECT_GRACE_MS <= 0) {
+      destroyRoom(code, client);
+    } else {
+      if (entry.hostGraceTimer) clearTimeout(entry.hostGraceTimer);
+      entry.hostGraceTimer = setTimeout(() => {
+        const cur = rooms.get(code);
+        if (cur && !cur.clients.has(cur.room.hostId)) destroyRoom(code);
+      }, HOST_DISCONNECT_GRACE_MS);
+      entry.hostGraceTimer.unref?.();
+    }
   } else if (entry.room) {
-    const hostClient = entry.clients.get(entry.room.hostId);
-    if (hostClient) {
-      hostClient.sendJson({
-        type: 'GUEST_LEFT',
-        senderId: client.clientId,
-        payload: { code, playerId: client.clientId }
-      });
+    const notifyGuestLeft = () => {
+      const cur = rooms.get(code);
+      if (!cur || cur.clients.has(client.clientId)) return;
+      cur.guestGraceTimers.delete(client.clientId);
+      const hostClient = cur.clients.get(cur.room.hostId);
+      if (hostClient) {
+        hostClient.sendJson({
+          type: 'GUEST_LEFT',
+          senderId: client.clientId,
+          payload: { code, playerId: client.clientId }
+        });
+      }
+    };
+    if (GUEST_DISCONNECT_GRACE_MS <= 0) {
+      notifyGuestLeft();
+    } else {
+      const prev = entry.guestGraceTimers.get(client.clientId);
+      if (prev) clearTimeout(prev);
+      const timer = setTimeout(notifyGuestLeft, GUEST_DISCONNECT_GRACE_MS);
+      timer.unref?.();
+      entry.guestGraceTimers.set(client.clientId, timer);
     }
   }
 }
@@ -382,7 +492,14 @@ function handleWsClose(client) {
  * HTTP Static File Server + /ws Upgrade
  * ============================================================================ */
 const server = http.createServer((req, res) => {
-  const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+  let urlPath;
+  try {
+    urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return;
+  }
 
   if (urlPath === '/api/health') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -399,8 +516,10 @@ const server = http.createServer((req, res) => {
   const safeRel = path.normalize(urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, ''));
   const filePath = path.resolve(ROOT_DIR, safeRel);
   const relativePath = path.relative(ROOT_DIR, filePath);
-  if (relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
-    res.writeHead(403); res.end('Forbidden'); return;
+  if (!isAllowedPublicPath(relativePath)) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not Found');
+    return;
   }
 
   fs.stat(filePath, (err, stat) => {

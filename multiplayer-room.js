@@ -62,7 +62,9 @@
   }
 
   function genId(prefix = 'p') {
-    return `${prefix}_${Math.random().toString(36).slice(2, 9)}${Date.now().toString(36).slice(-3)}`;
+    const rand = Math.random().toString(36).slice(2, 9).padEnd(7, '0');
+    const tail = Date.now().toString(36).slice(-3).padStart(3, '0');
+    return `${prefix}_${rand}${tail}`;
   }
 
   function genRoomCode() {
@@ -125,6 +127,9 @@
       // WebSocket state
       this.ws = null;
       this.wsPingTimer = null;
+      this.wsReconnectTimer = null;
+      this.wsReconnectAttempts = 0;
+      this._manualLeaving = false;
       this._pendingWsJoin = null;
       this._pendingWsCreate = null;
 
@@ -175,6 +180,20 @@
 
         window.addEventListener('beforeunload', () => {
           if (this.room) this.leaveRoom(true);
+        });
+
+        // Mobile foreground return (e.g. back from LINE/Discord after sharing invite link) -> reconnect WS immediately!
+        if (typeof document !== 'undefined') {
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && this.room && this.activeTransport === 'ws') {
+              if (!this.ws || this.ws.readyState !== 1) this._attemptWsRoomReconnect();
+            }
+          });
+        }
+        window.addEventListener('online', () => {
+          if (this.room && this.activeTransport === 'ws' && (!this.ws || this.ws.readyState !== 1)) {
+            this._attemptWsRoomReconnect();
+          }
         });
       }
 
@@ -461,9 +480,6 @@
         socket.onclose = () => {
           if (this.wsPingTimer) { clearInterval(this.wsPingTimer); this.wsPingTimer = null; }
           if (this.ws === socket) this.ws = null;
-          if (this.activeTransport === 'ws') {
-            this._setTransportState('ws', 'ready', '與伺服器斷線，建房或加入時將自動重連');
-          }
           if (this._pendingWsJoin) {
             const rej = this._pendingWsJoin.reject;
             this._pendingWsJoin = null;
@@ -474,14 +490,56 @@
             this._pendingWsCreate = null;
             rejectCreate(new Error('建房時伺服器連線已中斷'));
           }
-          if (this.room && this.activeTransport === 'ws') {
-            const oldCode = this.room.code;
-            this.room = null;
-            this.destroyListeners.forEach(fn => { try { fn(oldCode); } catch {} });
-            this._emitRoom();
+          if (this.room && this.activeTransport === 'ws' && !this._manualLeaving) {
+            // Mobile background / temporary network blip -> auto-reconnect within server grace window!
+            this._scheduleWsReconnect();
+          } else if (this.activeTransport === 'ws') {
+            this._setTransportState('ws', 'ready', '與伺服器斷線，建房或加入時將自動重連');
           }
         };
       });
+    }
+
+    _clearWsReconnect() {
+      if (this.wsReconnectTimer) { clearTimeout(this.wsReconnectTimer); this.wsReconnectTimer = null; }
+      this.wsReconnectAttempts = 0;
+    }
+
+    _scheduleWsReconnect() {
+      if (!this.room || this.activeTransport !== 'ws' || this._manualLeaving) return;
+      if (this.wsReconnectTimer) return;
+      const delays = [900, 1800, 3000, 4500, 6000];
+      if (this.wsReconnectAttempts >= delays.length) {
+        const oldCode = this.room.code;
+        this._clearWsReconnect();
+        this.room = null;
+        this._setTransportState('ws', 'error', '伺服器連線中斷且重連逾時，房間已關閉');
+        this.destroyListeners.forEach(fn => { try { fn(oldCode); } catch {} });
+        this._emitRoom();
+        return;
+      }
+      const delay = delays[this.wsReconnectAttempts++];
+      this._setTransportState('ws', 'connecting', `連線暫時中斷，正在自動重連房間（第 ${this.wsReconnectAttempts} 次）...`);
+      this.wsReconnectTimer = setTimeout(() => {
+        this.wsReconnectTimer = null;
+        this._attemptWsRoomReconnect();
+      }, delay);
+    }
+
+    async _attemptWsRoomReconnect() {
+      if (!this.room || this.activeTransport !== 'ws' || this._manualLeaving) return;
+      if (this.ws && this.ws.readyState === 1) return;
+      if (this.wsReconnectTimer) { clearTimeout(this.wsReconnectTimer); this.wsReconnectTimer = null; }
+      const ok = await this._ensureWsConnected(false);
+      if (!ok || !this.room) {
+        if (this.room && this.activeTransport === 'ws' && !this._manualLeaving) this._scheduleWsReconnect();
+        return;
+      }
+      if (this.isHost()) {
+        this._broadcast('RECLAIM_ROOM', { code: this.room.code, room: this.room });
+      } else {
+        this._broadcast('REJOIN_ROOM', { code: this.room.code });
+      }
     }
 
     /* ============================================================================
@@ -507,6 +565,7 @@
     }
 
     _teardownNetwork() {
+      this._clearWsReconnect();
       this._teardownPeer();
       if (this.wsPingTimer) { clearInterval(this.wsPingTimer); this.wsPingTimer = null; }
       if (this.ws) {
@@ -747,6 +806,28 @@
         return;
       }
 
+      if (type === 'ROOM_RECLAIMED') {
+        this._clearWsReconnect();
+        this._setTransportState('ws', 'connected', '已重新連上房間（跨裝置即時連線）');
+        if (payload?.room && this.room && payload.room.code === this.room.code) {
+          this.room = payload.room;
+          this._emitRoom();
+        }
+        return;
+      }
+
+      if (type === 'RECLAIM_ERROR') {
+        this._clearWsReconnect();
+        if (this.room && (!payload?.code || payload.code === this.room.code)) {
+          const oldCode = this.room.code;
+          this.room = null;
+          this._setTransportState('ws', 'ready', payload?.error || '房間已關閉');
+          this.destroyListeners.forEach(fn => { try { fn(oldCode); } catch {} });
+          this._emitRoom();
+        }
+        return;
+      }
+
       if (type === 'GUEST_JOIN_REQUEST') {
         if (!this.room || !this.isHost()) return;
         const replyErr = (error) => {
@@ -824,6 +905,7 @@
           return;
         }
         if (this.room && payload.code === this.room.code) {
+          this._clearWsReconnect();
           this.room = payload;
           this._emitRoom();
         }
@@ -1050,6 +1132,8 @@
     /** Leaving a room AUTOMATICALLY DESTROYS the room! */
     leaveRoom(silent = false) {
       if (!this.room) return;
+      this._manualLeaving = true;
+      this._clearWsReconnect();
       const code = this.room.code;
       const wasHost = this.isHost();
 
@@ -1068,6 +1152,7 @@
 
       this._teardownPeer();
       this.room = null;
+      this._manualLeaving = false;
       if (this.activeTransport === 'p2p') {
         this._setTransportState('p2p', 'ready', '免費跨裝置線上 P2P（已就緒）');
       }

@@ -9,7 +9,7 @@
     "styles": "tailwindcss -c tailwind.config.cjs -i utilities.css -o game.css --minify"
   },
   "engines": {
-    "node": ">=16.0.0"
+    "node": ">=22.0.0"
   },
   "devDependencies": {
     "tailwindcss": "3.4.17"

@@ -4243,7 +4243,7 @@
         document.getElementById('hubFree').classList.toggle('hidden', state.activeHubTab !== 'free');
         document.getElementById('hubCampaign').classList.toggle('hidden', state.activeHubTab !== 'campaign');
         document.getElementById('hubMultiplayer').classList.toggle('hidden', state.activeHubTab !== 'multiplayer');
-        document.getElementById('btnResumePlay').classList.toggle('hidden', !state.hasActiveMatch || state.ended);
+        document.getElementById('btnResumePlay').classList.toggle('hidden', !state.hasActiveMatch || !state.mapGeo || state.ended);
 
         if (state.activeHubTab === 'country_vs') renderCountryVsHub();
         else if (state.activeHubTab === 'free') renderFreeCountryList();
@@ -4740,6 +4740,13 @@
         if (state.activeHubTab === 'multiplayer') renderMultiplayerHub();
         if (state.mpPhase === 'spawn_pick') updateSpawnBannerUI();
         if (room && room.phase === 'spawn_pick' && (state.sessionType !== 'multiplayer' || state.ended)) launchMultiplayerMatch(room);
+        if (room && room.phase === 'lobby' && !mpManager.isHost() && state.sessionType === 'multiplayer' && (state.ended || state.mpPhase !== 'none')) {
+          state.mpPhase = 'none';
+          document.getElementById('spawnBanner').classList.add('hidden');
+          document.getElementById('furyFrame').classList.remove('active');
+          openMenu('multiplayer');
+          showToast('🏠 房主已返回房間大廳，請重新準備下一場！');
+        }
       });
       mpManager.onGameAction((action) => {
         if (!action) return;
@@ -4949,7 +4956,11 @@
       document.getElementById('btnMenu').addEventListener('click', () => { sfx.click(); openMenu(); });
       document.getElementById('btnMapChip').addEventListener('click', () => { sfx.click(); openMenu(); });
       document.getElementById('btnCloseMenu').addEventListener('click', () => { sfx.click(); closeModals(true); });
-      document.getElementById('btnResumePlay').addEventListener('click', () => { sfx.click(); hideHomeScreen(); closeModals(true); });
+      document.getElementById('btnResumePlay').addEventListener('click', () => {
+        sfx.click();
+        if (!state.hasActiveMatch || !state.mapGeo || state.ended) { showHomeScreen(); return; }
+        hideHomeScreen(); closeModals(true);
+      });
 
       document.querySelectorAll('.hub-tab').forEach(btn => btn.addEventListener('click', () => { sfx.click(); state.activeHubTab = btn.dataset.hub; renderHubMenu(); }));
       document.querySelectorAll('.region-btn').forEach(btn => btn.addEventListener('click', () => { sfx.click(); state.activeRegionFilter = btn.dataset.region; renderFreeCountryList(); }));
