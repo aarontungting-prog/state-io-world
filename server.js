@@ -21,6 +21,7 @@ const HOST = process.env.HOST || '0.0.0.0';
 const ROOT_DIR = __dirname;
 
 const MIME_TYPES = {
+  '.webp': 'image/webp',
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',

@@ -13,27 +13,11 @@
   <link rel="apple-touch-icon" href="./icon.svg" />
   <title>GRAND CONQUEST｜世界領土爭霸 — 全球 249 國戰略大戰</title>
 
-  <!-- Tailwind CSS -->
-  <script src="https://cdn.tailwindcss.com"></script>
-
-  <!-- Geographic Libraries: TopoJSON Client + D3 Delaunay -->
-  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/d3-delaunay@6/dist/d3-delaunay.min.js"></script>
-
-  <!-- Zero-Backend Cross-Device WebRTC P2P Signaling (Gracefully optional if offline) -->
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" async onload="window.__onPeerJsReady && window.__onPeerJsReady()"></script>
-
-  <!-- Modular Data & Engine Scripts (Works via file:// and HTTP/HTTPS) -->
-  <script src="./flags.js"></script>
-  <script src="./maps-data.js"></script>
-  <script src="./world-adm-engine.js"></script>
-  <script src="./campaigns-data.js"></script>
-  <script src="./multiplayer-room.js"></script>
-
+  <link rel="stylesheet" href="./game.css" />
   <!-- Google Fonts: Inter + Noto Sans TC -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@600;700;800;900&family=Noto+Sans+TC:wght@500;700;900&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@600;700;800;900&family=Noto+Sans+TC:wght@500;700;900&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
 
   <style>
     :root {
@@ -131,6 +115,13 @@
       transform: translateY(1px) scale(0.99);
     }
 
+    #homeScreen {
+      background: linear-gradient(165deg, rgba(2,6,23,.82), rgba(15,23,42,.79), rgba(2,6,23,.9)),
+        #0f172a url('./home-map.webp') center / cover no-repeat;
+    }
+    @media (pointer: coarse) {
+      #appShell .hud-glass { backdrop-filter: none; -webkit-backdrop-filter: none; background: #172133; }
+    }
     .hud-glass {
       background: rgba(15, 23, 42, 0.84);
       backdrop-filter: blur(8px);
@@ -174,7 +165,7 @@
          COMMERCIAL GAME TITLE SCREEN (沉浸式戰略遊戲主畫面 — 實景世界地圖背景)
          ========================================================================= -->
     <section id="homeScreen"
-      class="absolute inset-0 z-30 flex flex-col justify-between bg-gradient-to-b from-slate-950/80 via-slate-900/68 to-slate-950/88 backdrop-blur-[3px] text-white overflow-y-auto clean-scroll safe-home-pad">
+      class="absolute inset-0 z-30 flex flex-col justify-between  text-white overflow-y-auto clean-scroll safe-home-pad">
 
       <!-- Top Game Header Bar -->
       <div class="relative z-10 max-w-4xl w-full mx-auto px-5 sm:px-8 pt-5 flex items-center justify-between gap-3">
@@ -1174,6 +1165,15 @@
 
   </div>
 
+  <!-- Zero-Backend Cross-Device WebRTC P2P Signaling (Gracefully optional if offline) -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" async onload="window.__onPeerJsReady && window.__onPeerJsReady()"></script>
+
+  <!-- Modular Data & Engine Scripts (Works via file:// and HTTP/HTTPS) -->
+  <script src="./flags.js"></script>
+  <script src="./maps-data.js"></script>
+  <script src="./world-adm-engine.js"></script>
+  <script src="./campaigns-data.js"></script>
+  <script src="./multiplayer-room.js"></script>
   <!-- ==================== AAA CORE GAME ENGINE ==================== -->
   <script>
     (() => {
@@ -1498,10 +1498,9 @@
         ctx.restore(); return [x, y];
       }
 
-      function buildGhostNeighbors(worldTopo, excludeIso, vp, proj) {
-        const out = []; if (!worldTopo || typeof topojson === 'undefined') return out;
-        const fc = topojson.feature(worldTopo, worldTopo.objects.countries || Object.values(worldTopo.objects)[0]);
-        for (const f of fc.features) {
+      function buildGhostNeighbors(features, excludeIso, vp, proj) {
+        const out = [];
+        for (const f of features) {
           if (excludeIso && String(f.id || '').padStart(3, '0') === String(excludeIso).padStart(3, '0')) continue;
           const rings = extractGeoRings(f.geometry, vp, proj.unwrapEast, 5.5);
           if (rings.length) out.push(ringsToPath2D(rings.map(r => r.map(pt => proj.project(pt[0], pt[1])))));
@@ -1509,10 +1508,9 @@
         return out;
       }
 
-      function extractWorldCountryRings(worldTopo, isoCode, vp, proj, fallbackKey) {
-        if (worldTopo && typeof topojson !== 'undefined') {
-          const fc = topojson.feature(worldTopo, worldTopo.objects.countries || Object.values(worldTopo.objects)[0]);
-          const feat = fc.features.find(f => String(f.id || '').padStart(3, '0') === String(isoCode).padStart(3, '0'));
+      function extractWorldCountryRings(features, isoCode, vp, proj, fallbackKey) {
+        if (features.length) {
+          const feat = features.find(f => String(f.id || '').padStart(3, '0') === String(isoCode).padStart(3, '0'));
           if (feat) {
             const rings = extractGeoRings(feat.geometry, vp, proj.unwrapEast, 0.35);
             if (rings.length) return rings.map(r => r.map(pt => proj.project(pt[0], pt[1])));
@@ -1568,7 +1566,9 @@
       async function buildCountryMapData(cfg) {
         const proj = createProjector(cfg);
         const worldTopo = await fetchAtlas('world');
-        const ghostPaths = buildGhostNeighbors(worldTopo, cfg.worldIso, cfg.viewport, proj);
+        const features = worldTopo && typeof topojson !== 'undefined'
+          ? topojson.feature(worldTopo, worldTopo.objects.countries || Object.values(worldTopo.objects)[0]).features : [];
+        const ghostPaths = buildGhostNeighbors(features, cfg.worldIso, cfg.viewport, proj);
         const graticulePath = buildGraticulePath(cfg, proj);
 
         if (cfg.type === 'taiwan_atlas') {
@@ -1642,7 +1642,7 @@
           }
         }
 
-        const countryRings = extractWorldCountryRings(worldTopo, cfg.worldIso, cfg.viewport, proj, cfg.fallbackKey);
+        const countryRings = extractWorldCountryRings(features, cfg.worldIso, cfg.viewport, proj, cfg.fallbackKey);
         const countryPath = ringsToPath2D(countryRings);
         const cityPts = cfg.cities.map(c => clampPointInsidePath(...proj.project(c.lon, c.lat), countryPath));
         let delaunay = null, voronoi = null;
@@ -1903,13 +1903,30 @@
         const w = Math.max(280, rect.width), h = Math.max(380, rect.height);
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         state.view.width = w; state.view.height = h; state.view.dpr = dpr;
-        canvas.width = Math.floor(w * dpr); canvas.height = Math.floor(h * dpr);
+        const pixelsW = Math.floor(w * dpr), pixelsH = Math.floor(h * dpr);
+        if (canvas.width !== pixelsW) canvas.width = pixelsW;
+        if (canvas.height !== pixelsH) canvas.height = pixelsH;
         state.view.baseScale = Math.min(Math.max(140, w - 40) / (state.view.worldW + 28), Math.max(180, h - 184) / (state.view.worldH + 28));
       }
 
       /* ============================================================================
        * 5. MATCH INITIALIZATION (20 COUNTRIES + WORLD ADM0 249 + WORLD ADM1 3,492)
        * ============================================================================ */
+
+      const geometryLibraries = new Map();
+      function loadGeometryLibrary(name) {
+        if (!geometryLibraries.has(name)) {
+          const ready = new Promise(resolve => {
+            const script = document.createElement('script');
+            script.src = './vendor/' + name + '.min.js';
+            script.onload = () => resolve(true);
+            script.onerror = () => { geometryLibraries.delete(name); resolve(false); };
+            document.head.appendChild(script);
+          });
+          geometryLibraries.set(name, ready);
+        }
+        return geometryLibraries.get(name);
+      }
 
       let loadToken = 0;
 
@@ -1934,6 +1951,11 @@
 
         await new Promise(r => requestAnimationFrame(() => setTimeout(r, 16)));
 
+        await Promise.all([
+          loadGeometryLibrary('topojson-client'),
+          isWorld ? null : loadGeometryLibrary('d3-delaunay')
+        ]);
+        if (myToken !== loadToken) return;
         let geo;
         if (isWorld) {
           geo = await buildWorldMapData('world_adm0', fetchAtlas, makeTerritory, (msg) => { loadingText.textContent = msg; });
@@ -2490,8 +2512,7 @@
         const targetCapOf = (o) => Number.isFinite(o.naturalCap) ? o.naturalCap : 50;
 
         // Strict anti-farming guard: STOP completely if NO friendly territory is below its own troop cap!
-        const ownUnderCap = state.territories.filter(o => o.idx !== t.idx && o.owner === t.owner && Math.floor(o.troops) < targetCapOf(o));
-        if (ownUnderCap.length === 0) return;
+
 
         // Step 1: Prefer adjacent friendly territories below their own cap
         const adjUnderCap = t.neighbors
@@ -2510,7 +2531,8 @@
         } else {
           // Step 2: All adjacent are full -> reinforce nearest OTHER own territory below its cap
           let bestScore = Infinity;
-          for (const cand of ownUnderCap) {
+          for (const cand of state.territories) {
+            if (cand.idx === t.idx || cand.owner !== t.owner || Math.floor(cand.troops) >= targetCapOf(cand)) continue;
             const dist = Math.hypot(cand.cx - t.cx, cand.cy - t.cy);
             const isFront = cand.neighbors.some(ni => !isAlliedFaction(state.territories[ni]?.owner, t.owner));
             const score = dist * (isFront ? 0.72 : 1.0) + cand.troops * 1.2;
@@ -2915,7 +2937,11 @@
             }
           }
         }
-        state.soldiers = state.soldiers.filter(s => s.alive);
+        let living = 0;
+        for (const soldier of state.soldiers) {
+          if (soldier.alive) state.soldiers[living++] = soldier;
+        }
+        state.soldiers.length = living;
 
         // Airplanes, Paratroopers, Particles, Rings
         for (let i = state.airplanes.length - 1; i >= 0; i--) {
@@ -3151,27 +3177,7 @@
         }
       }
 
-      function render() {
-        const { width, height, dpr } = state.view;
-        const wScale = getWorldScale();
-
-        ctx.save();
-        ctx.scale(dpr, dpr);
-        ctx.fillStyle = '#ECEEEF';
-        ctx.fillRect(0, 0, width, height);
-        if (!state.mapGeo) { ctx.restore(); return; }
-
-        // Viewport bounds in world space for frustum culling (CRITICAL for 3,492 ADM1 @ 60fps!)
-        const halfW = (width * 0.5) / wScale + 30;
-        const halfH = (height * 0.5) / wScale + 30;
-        const vMinX = state.cam.x - halfW, vMaxX = state.cam.x + halfW;
-        const vMinY = state.cam.y - halfH, vMaxY = state.cam.y + halfH;
-
-        ctx.save();
-        ctx.translate(width * 0.5, height * 0.5);
-        ctx.scale(wScale, wScale);
-        ctx.translate(-state.cam.x, -state.cam.y);
-
+      function paintTerrain(ctx, wScale, landColor) {
         // 1. Graticule
         if (state.mapGeo.graticulePath) {
           ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
@@ -3197,12 +3203,74 @@
           ctx.strokeStyle = state.mapGeo.isWorldMap ? 'rgba(59, 130, 246, 0.28)' : 'rgba(100, 124, 148, 0.48)';
           ctx.lineWidth = (state.mapGeo.isWorldMap ? 1.2 : 1.8) / wScale;
           ctx.setLineDash([5 / wScale, 6 / wScale]);
+          ctx.beginPath();
           for (const [ia, ib] of state.seaLanePairs) {
             const a = state.territories[ia], b = state.territories[ib];
-            ctx.beginPath(); ctx.moveTo(a.cx, a.cy); ctx.lineTo(b.cx, b.cy); ctx.stroke();
+            ctx.moveTo(a.cx, a.cy); ctx.lineTo(b.cx, b.cy);
           }
+          ctx.stroke();
           ctx.restore();
         }
+        if (state.mapGeo.isWorldMap) {
+          ctx.fillStyle = landColor;
+          ctx.fill(state.mapGeo.countryPath);
+        }
+      }
+
+      // Only retain one screen-sized bitmap. While the camera moves, draw vectors
+      // directly so zooming stays sharp and never rebuilds a cache on every frame.
+      const terrainCanvas = document.createElement('canvas');
+      let terrainView = null;
+      function drawTerrain(scale, width, height, dpr) {
+        const { x, y } = state.cam;
+        const landColor = state.sessionType === 'country_vs' && state.activeCountryVs?.stageMode === 'pure' ? '#CFD5DC' : '#A6A9AC';
+        const prior = terrainView;
+        if (canvas.width * canvas.height > 4000000 || !prior || prior.geo !== state.mapGeo
+          || prior.x !== x || prior.y !== y || prior.scale !== scale || prior.width !== width
+          || prior.height !== height || prior.dpr !== dpr || prior.landColor !== landColor) {
+          terrainView = { geo: state.mapGeo, x, y, scale, width, height, dpr, landColor, ready: false };
+          paintTerrain(ctx, scale, landColor);
+          return;
+        }
+        if (!prior.ready) {
+          if (terrainCanvas.width !== canvas.width) terrainCanvas.width = canvas.width;
+          if (terrainCanvas.height !== canvas.height) terrainCanvas.height = canvas.height;
+          const layer = terrainCanvas.getContext('2d');
+          layer.setTransform(1, 0, 0, 1, 0, 0);
+          layer.clearRect(0, 0, terrainCanvas.width, terrainCanvas.height);
+          layer.setTransform(ctx.getTransform());
+          paintTerrain(layer, scale, landColor);
+          prior.ready = true;
+        }
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(terrainCanvas, 0, 0);
+        ctx.restore();
+      }
+
+      let lastRadarPaint = -Infinity;
+      function render(ts) {
+        const { width, height, dpr } = state.view;
+        const wScale = getWorldScale();
+
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        ctx.fillStyle = '#ECEEEF';
+        ctx.fillRect(0, 0, width, height);
+        if (!state.mapGeo) { ctx.restore(); return; }
+
+        // Viewport bounds in world space for frustum culling (CRITICAL for 3,492 ADM1 @ 60fps!)
+        const halfW = (width * 0.5) / wScale + 30;
+        const halfH = (height * 0.5) / wScale + 30;
+        const vMinX = state.cam.x - halfW, vMaxX = state.cam.x + halfW;
+        const vMinY = state.cam.y - halfH, vMaxY = state.cam.y + halfH;
+
+        ctx.save();
+        ctx.translate(width * 0.5, height * 0.5);
+        ctx.scale(wScale, wScale);
+        ctx.translate(-state.cam.x, -state.cam.y);
+
+        drawTerrain(wScale, width, height, dpr);
 
         const spawnPickByIdx = {};
         if (state.mpPhase === 'spawn_pick' && mpManager.room) {
@@ -3216,9 +3284,6 @@
         // 5. Territories Fill & Border (100% Zero Stray Lines + Clean 10m ADM1!)
         if (isWorld) {
           const isPureCv = (state.sessionType === 'country_vs' && state.activeCountryVs && state.activeCountryVs.stageMode === 'pure');
-          // Paint neutral landmass in 1 crisp batch call (in 10m ADM1 this path is built from EXACT 10m polygons!)
-          ctx.fillStyle = isPureCv ? '#CFD5DC' : '#A6A9AC';
-          ctx.fill(state.mapGeo.countryPath);
 
           const isClippedFallback = (state.mapGeo.mode === 'world_adm1_clipped');
           const showAllBorders = !isAdm1 || state.cam.zoom >= 2.2;
@@ -3277,7 +3342,9 @@
             ctx.strokeStyle = isAdm1 ? `rgba(255,255,255,${adm1StrokeAlpha.toFixed(2)})` : '#FFFFFF';
             ctx.lineWidth = (isAdm1 ? Math.min(1.4, 0.72 + state.cam.zoom * 0.008) : 1.15) / wScale;
             ctx.lineJoin = 'round';
-            for (const t of state.territories) {
+            // ADM0 already strokes the combined outline just below.
+            const borderTerritories = state.mapGeo.mode === 'world_batch' ? [] : state.territories;
+            for (const t of borderTerritories) {
               const bb = t.bbox;
               if (bb.x1 < vMinX || bb.x0 > vMaxX || bb.y1 < vMinY || bb.y0 > vMaxY) continue;
               const isOwnedOrActive = (t.owner !== 'neutral' || spawnPickByIdx[t.idx] || state.hoveredIdx === t.idx);
@@ -3568,9 +3635,13 @@
 
         // Update live zoom readout pill cleanly
         const zPill = document.getElementById('zoomLevelPill');
-        if (zPill) zPill.textContent = state.cam.zoom >= 10 ? `${Math.round(state.cam.zoom)}x` : `${state.cam.zoom.toFixed(1)}x`;
+        const zoomText = state.cam.zoom >= 10 ? `${Math.round(state.cam.zoom)}x` : `${state.cam.zoom.toFixed(1)}x`;
 
-        if (!state.onHomeScreen && !state.minimapCollapsed && (window.innerWidth >= 640 || state.mobileRadarOpen)) renderMinimap();
+        if (zPill && zPill.textContent !== zoomText) zPill.textContent = zoomText;
+        if (!state.minimapCollapsed && (window.innerWidth >= 640 || state.mobileRadarOpen) && ts - lastRadarPaint >= 125) {
+          lastRadarPaint = ts;
+          renderMinimap();
+        }
       }
 
       function getMinimapTransform() {
@@ -3932,12 +4003,16 @@
         closeModals(false);
         state.paused = true;
         state.onHomeScreen = true;
+        cancelAnimationFrame(frameId);
+        frameId = null;
+        lastTs = 0;
         updateHomeStats();
         document.getElementById('homeScreen').classList.remove('hidden');
       }
 
       function hideHomeScreen() {
         state.onHomeScreen = false;
+        if (frameId === null) frameId = requestAnimationFrame(loop);
         document.getElementById('homeScreen').classList.add('hidden');
       }
 
@@ -4094,11 +4169,18 @@
         });
         const keys = [...sortedFactions, 'neutral'].filter(k => (weights[k] || 0) > 0);
 
-        document.getElementById('dominanceBar').innerHTML = keys.map((k, idx) => {
-          const pct = (weights[k] / total) * 100;
-          const border = idx < keys.length - 1 ? 'border-right: 1px solid #FFFFFF;' : '';
-          return `<div style="width:${pct.toFixed(2)}%;background:${getFaction(k).barColor};${border}transition:width 0.25s ease;"></div>`;
-        }).join('');
+        const bar = document.getElementById('dominanceBar');
+        keys.forEach((key, idx) => {
+          const segment = bar.children[idx] || bar.appendChild(document.createElement('div'));
+          if (segment.dataset.faction !== key) {
+            segment.dataset.faction = key;
+            segment.style.background = getFaction(key).barColor;
+            segment.style.transition = 'width 0.25s ease';
+          }
+          segment.style.borderRight = idx < keys.length - 1 ? '1px solid white' : '';
+          segment.style.width = ((weights[key] / total) * 100).toFixed(2) + '%';
+        });
+        while (bar.children.length > keys.length) bar.lastElementChild.remove();
 
         const localPct = Math.max(4, Math.min(96, ((weights[state.localFaction] || 0) / total) * 100));
         document.getElementById('vikingMarker').style.left = `${localPct.toFixed(1)}%`;
@@ -4682,7 +4764,11 @@
         showToast(`🗑️ 房間 ${code} 已離開並自動銷毀`);
       });
 
+      let launchedRound = '';
       function launchMultiplayerMatch(room) {
+        const round = room.code + ':' + room.matchSeed;
+        if (launchedRound === round) return;
+        launchedRound = round;
         closeModals(false);
         hideHomeScreen();
         startConfiguredMatch({
@@ -5200,27 +5286,22 @@
        * ============================================================================ */
 
       let lastTs = 0;
+      let frameId = null;
       function loop(ts) {
         if (!lastTs) lastTs = ts;
         const dt = Math.min(0.05, (ts - lastTs) / 1000);
         lastTs = ts;
         updateSimulation(dt);
-        render();
-        requestAnimationFrame(loop);
+        render(ts);
+        frameId = requestAnimationFrame(loop);
       }
 
-      window.onload = async function () {
+      function initializeHome() {
         if (isTouchDevice) {
           const hint = document.getElementById('homeControlHint');
           if (hint) hint.textContent = '單指拖曳出兵 · 雙指縮放平移 · 點擊查看國情 · 雙擊齊攻';
         }
-        requestAnimationFrame(loop);
         showHomeScreen();
-        // Preload ADM0 World Map live behind the immersive dark-tactical Game Title Screen!
-        startConfiguredMatch({
-          sessionType: 'free', mapId: 'world_adm0', ruleMode: 'classic',
-          autoSupply: true, simSpeed: 1, previewPaused: true
-        });
 
         // Support 1-Tap Mobile Invite URL (?room=XXXXXX) -> auto-open Multiplayer Hub and join!
         try {
@@ -5237,7 +5318,8 @@
             }, 950);
           }
         } catch {}
-      };
+      }
+      initializeHome();
     })();
   </script>
 </body>

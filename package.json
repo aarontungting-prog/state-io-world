@@ -5,9 +5,13 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "styles": "tailwindcss -c tailwind.config.cjs -i utilities.css -o game.css --minify"
   },
   "engines": {
     "node": ">=16.0.0"
+  },
+  "devDependencies": {
+    "tailwindcss": "3.4.17"
   }
 }
