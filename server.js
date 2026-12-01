@@ -285,22 +285,38 @@ function handleWsMessage(client, msg) {
     client.roomCode = room.code;
     const clients = new Map();
     clients.set(client.clientId, client);
-    rooms.set(room.code, { room, clients, hostGraceTimer: null, pendingJoins: [], guestGraceTimers: new Map() });
-    client.sendJson({ type: 'ROOM_CREATED', payload: { code: room.code } });
+    const token = crypto.randomBytes(32).toString('hex');
+    rooms.set(room.code, { room, clients, hostGraceTimer: null, pendingJoins: new Map(), guestGraceTimers: new Map(), tokens: new Map([[client.clientId, token]]), departed: new Set() });
+    client.sendJson({ type: 'ROOM_CREATED', payload: { code: room.code, token } });
     return;
   }
 
-  if (type === 'RECLAIM_ROOM') {
+  if (type === 'RECLAIM_ROOM' || type === 'REJOIN_ROOM') {
     const code = String(payload?.code || '').trim().toUpperCase();
     const entry = ROOM_CODE_RE.test(code) ? rooms.get(code) : null;
-    if (!entry || !entry.room || entry.room.hostId !== client.clientId) {
+    const isHost = type === 'RECLAIM_ROOM';
+    if (!entry || (entry.room.hostId === client.clientId) !== isHost ||
+        typeof payload?.token !== 'string' || entry.tokens.get(client.clientId) !== payload.token ||
+        (client.roomCode && client.roomCode !== code) || !entry.room.players.some(p => p.id === client.clientId && !p.isBot)) {
       client.sendJson({ type: 'RECLAIM_ERROR', payload: { code, error: '房間已逾時關閉，請重新建立房間' } });
       return;
     }
-    if (entry.hostGraceTimer) { clearTimeout(entry.hostGraceTimer); entry.hostGraceTimer = null; }
+    const previous = entry.clients.get(client.clientId);
+    if (previous && previous !== client) {
+      previous.roomCode = null;
+      previous.close();
+    }
     client.roomCode = code;
     entry.clients.set(client.clientId, client);
-    if (payload?.room && payload.room.code === code && payload.room.hostId === client.clientId) {
+    if (!isHost) {
+      clearTimeout(entry.guestGraceTimers.get(client.clientId));
+      entry.guestGraceTimers.delete(client.clientId);
+      client.sendJson({ type: 'ROOM_SYNC', senderId: entry.room.hostId, payload: entry.room });
+      return;
+    }
+    clearTimeout(entry.hostGraceTimer);
+    entry.hostGraceTimer = null;
+    if (payload?.room && payload.room.code === code && payload.room.hostId === client.clientId && Array.isArray(payload.room.players)) {
       entry.room = payload.room;
     }
     client.sendJson({ type: 'ROOM_RECLAIMED', payload: { code, room: entry.room } });
@@ -311,8 +327,11 @@ function handleWsMessage(client, msg) {
       }
     }
     // Flush any guests who requested to join while host was briefly switching apps (e.g. sharing link on LINE)
-    const queued = entry.pendingJoins.splice(0);
-    for (const reqItem of queued) {
+    for (const playerId of entry.departed) {
+      client.sendJson({ type: 'GUEST_LEFT', senderId: playerId, payload: { code, playerId } });
+    }
+    entry.departed.clear();
+    for (const reqItem of entry.pendingJoins.values()) {
       if (entry.clients.get(reqItem.playerId) === reqItem.client && !reqItem.client.closed) {
         client.sendJson({
           type: 'GUEST_JOIN_REQUEST',
@@ -321,21 +340,6 @@ function handleWsMessage(client, msg) {
         });
       }
     }
-    return;
-  }
-
-  if (type === 'REJOIN_ROOM') {
-    const code = String(payload?.code || '').trim().toUpperCase();
-    const entry = ROOM_CODE_RE.test(code) ? rooms.get(code) : null;
-    if (!entry || !entry.room || !entry.room.players.some(p => p.id === client.clientId && !p.isBot)) {
-      client.sendJson({ type: 'RECLAIM_ERROR', payload: { code, error: '房間已關閉或已離開席位' } });
-      return;
-    }
-    const gTimer = entry.guestGraceTimers.get(client.clientId);
-    if (gTimer) { clearTimeout(gTimer); entry.guestGraceTimers.delete(client.clientId); }
-    client.roomCode = code;
-    entry.clients.set(client.clientId, client);
-    client.sendJson({ type: 'ROOM_SYNC', senderId: entry.room.hostId, payload: entry.room });
     return;
   }
 
@@ -363,10 +367,18 @@ function handleWsMessage(client, msg) {
       return;
     }
     const existing = entry.clients.get(client.clientId);
-    if (existing && existing !== client && !existing.closed) {
+    if (existing || entry.tokens.has(client.clientId) || entry.room.players.some(p => p.id === client.clientId)) {
       client.sendJson({ type: 'JOIN_ERROR', payload: { code, error: '玩家識別碼已在房間中' } });
       return;
     }
+    if (entry.pendingJoins.size >= (entry.room.maxPlayers || 249) - entry.room.players.length) {
+      client.sendJson({ type: 'JOIN_ERROR', payload: { code, error: '目前可用席位都有人等候，請稍後再試' } });
+      return;
+    }
+    const token = crypto.randomBytes(32).toString('hex');
+    entry.tokens.set(client.clientId, token);
+    client.sendJson({ type: 'JOIN_PENDING', payload: { code, token } });
+    entry.pendingJoins.set(client.clientId, { client, playerId: client.clientId, name: payload?.name || '玩家' });
     client.roomCode = code;
     entry.clients.set(client.clientId, client);
     // Forward join request to Host so Host authoritatively allocates faction/team & broadcasts ROOM_SYNC
@@ -377,12 +389,6 @@ function handleWsMessage(client, msg) {
         senderId: client.clientId,
         payload: { code, playerId: client.clientId, name: payload?.name || '玩家' }
       });
-    } else if (entry.hostGraceTimer && entry.pendingJoins.length < 16) {
-      // Host is briefly reconnecting (e.g. returning from sharing invite link on mobile) -> queue join briefly
-      entry.pendingJoins.push({ client, playerId: client.clientId, name: payload?.name || '玩家' });
-    } else {
-      destroyRoom(code);
-      client.sendJson({ type: 'JOIN_ERROR', payload: { code, error: '房主已離線，房間已關閉' } });
     }
     return;
   }
@@ -392,7 +398,9 @@ function handleWsMessage(client, msg) {
     if (!room || !room.code) return;
     const entry = rooms.get(room.code);
     if (!entry || client.roomCode !== room.code || entry.clients.get(client.clientId) !== client || entry.room.hostId !== client.clientId || room.hostId !== client.clientId) return;
+    if (!Array.isArray(room.players)) return;
     entry.room = room;
+    for (const player of room.players) entry.pendingJoins.delete(player.id);
     broadcastToRoom(room.code, { type: 'ROOM_SYNC', senderId: client.clientId, payload: room }, client);
     return;
   }
@@ -408,7 +416,10 @@ function handleWsMessage(client, msg) {
     const entry = rooms.get(code);
     if (!entry || entry.room.hostId === client.clientId) return;
     entry.clients.delete(client.clientId);
+    entry.tokens.delete(client.clientId);
+    entry.pendingJoins.delete(client.clientId);
     client.roomCode = null;
+    if (!entry.clients.has(entry.room.hostId)) entry.departed.add(client.clientId);
     entry.clients.get(entry.room.hostId)?.sendJson({ type: 'GUEST_LEFT', senderId: client.clientId, payload: { code, playerId: client.clientId } });
     return;
   }
@@ -463,11 +474,17 @@ function handleWsClose(client) {
       entry.hostGraceTimer.unref?.();
     }
   } else if (entry.room) {
+    if (entry.pendingJoins.delete(client.clientId)) {
+      entry.tokens.delete(client.clientId);
+      return;
+    }
     const notifyGuestLeft = () => {
       const cur = rooms.get(code);
       if (!cur || cur.clients.has(client.clientId)) return;
       cur.guestGraceTimers.delete(client.clientId);
+      cur.tokens.delete(client.clientId);
       const hostClient = cur.clients.get(cur.room.hostId);
+      if (!hostClient) cur.departed.add(client.clientId);
       if (hostClient) {
         hostClient.sendJson({
           type: 'GUEST_LEFT',
@@ -513,6 +530,11 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (urlPath.includes('\0') || urlPath.includes('\\') || urlPath.split('/').some(part => part.startsWith('.'))) {
+    res.writeHead(404);
+    res.end('Not Found');
+    return;
+  }
   const safeRel = path.normalize(urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, ''));
   const filePath = path.resolve(ROOT_DIR, safeRel);
   const relativePath = path.relative(ROOT_DIR, filePath);

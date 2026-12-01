@@ -1173,7 +1173,7 @@
   <script src="./maps-data.js"></script>
   <script src="./world-adm-engine.js"></script>
   <script src="./campaigns-data.js"></script>
-  <script src="./multiplayer-room.js"></script>
+  <script src="./multiplayer-room.js?v=mobile-reconnect-1"></script>
   <!-- ==================== AAA CORE GAME ENGINE ==================== -->
   <script>
     (() => {
@@ -3996,7 +3996,7 @@
         document.getElementById('homeStarsTotal').textContent = freeStars;
         document.getElementById('homeCampProgress').textContent = campDone;
         document.getElementById('btnHomeSound').textContent = sfx.muted ? '🔇' : '🔊';
-        document.getElementById('homeContinueWrap').classList.toggle('hidden', !state.hasActiveMatch || state.ended);
+        document.getElementById('homeContinueWrap').classList.toggle('hidden', !canResumeBattle());
       }
 
       function showHomeScreen() {
@@ -4014,6 +4014,17 @@
         state.onHomeScreen = false;
         if (frameId === null) frameId = requestAnimationFrame(loop);
         document.getElementById('homeScreen').classList.add('hidden');
+      }
+
+      function canResumeBattle() {
+        return state.hasActiveMatch && state.mapGeo && !state.ended;
+      }
+
+      function resumeBattle() {
+        sfx.click();
+        if (!canResumeBattle()) { showHomeScreen(); return; }
+        hideHomeScreen();
+        closeModals(true);
       }
 
       function showToast(msg) {
@@ -4243,7 +4254,7 @@
         document.getElementById('hubFree').classList.toggle('hidden', state.activeHubTab !== 'free');
         document.getElementById('hubCampaign').classList.toggle('hidden', state.activeHubTab !== 'campaign');
         document.getElementById('hubMultiplayer').classList.toggle('hidden', state.activeHubTab !== 'multiplayer');
-        document.getElementById('btnResumePlay').classList.toggle('hidden', !state.hasActiveMatch || !state.mapGeo || state.ended);
+        document.getElementById('btnResumePlay').classList.toggle('hidden', !canResumeBattle());
 
         if (state.activeHubTab === 'country_vs') renderCountryVsHub();
         else if (state.activeHubTab === 'free') renderFreeCountryList();
@@ -4739,9 +4750,10 @@
       mpManager.onRoomUpdate((room) => {
         if (state.activeHubTab === 'multiplayer') renderMultiplayerHub();
         if (state.mpPhase === 'spawn_pick') updateSpawnBannerUI();
-        if (room && room.phase === 'spawn_pick' && (state.sessionType !== 'multiplayer' || state.ended)) launchMultiplayerMatch(room);
-        if (room && room.phase === 'lobby' && !mpManager.isHost() && state.sessionType === 'multiplayer' && (state.ended || state.mpPhase !== 'none')) {
+        if (room && room.phase === 'spawn_pick') launchMultiplayerMatch(room);
+        if (room && room.phase === 'lobby' && !mpManager.isHost() && state.sessionType === 'multiplayer' && state.mpPhase !== 'none') {
           state.mpPhase = 'none';
+          state.hasActiveMatch = false;
           document.getElementById('spawnBanner').classList.add('hidden');
           document.getElementById('furyFrame').classList.remove('active');
           openMenu('multiplayer');
@@ -4811,7 +4823,7 @@
       document.getElementById('portalCampaign').addEventListener('click', () => { sfx.click(); openMenu('campaign'); });
       document.getElementById('portalMpCustom').addEventListener('click', () => { sfx.click(); openMenu('multiplayer'); });
       document.getElementById('portalFreePlay').addEventListener('click', () => { sfx.click(); openMenu('free'); });
-      document.getElementById('btnHomeContinue').addEventListener('click', () => { sfx.click(); hideHomeScreen(); state.paused = false; });
+      document.getElementById('btnHomeContinue').addEventListener('click', resumeBattle);
       document.getElementById('btnHomeSound').addEventListener('click', () => { sfx.muted = !sfx.muted; saveData.muted = sfx.muted; persistSave(); if (!sfx.muted) sfx.click(); updateHomeStats(); updateTopChips(); });
       document.getElementById('btnHomeGuide').addEventListener('click', () => { sfx.click(); const g = document.getElementById('modalGuide'); g.classList.remove('hidden'); g.classList.add('flex'); });
       document.getElementById('btnCloseGuide').addEventListener('click', () => { sfx.click(); document.getElementById('modalGuide').classList.add('hidden'); document.getElementById('modalGuide').classList.remove('flex'); });
@@ -4955,12 +4967,12 @@
       document.getElementById('btnMenuToHome').addEventListener('click', () => { sfx.click(); showHomeScreen(); });
       document.getElementById('btnMenu').addEventListener('click', () => { sfx.click(); openMenu(); });
       document.getElementById('btnMapChip').addEventListener('click', () => { sfx.click(); openMenu(); });
-      document.getElementById('btnCloseMenu').addEventListener('click', () => { sfx.click(); closeModals(true); });
-      document.getElementById('btnResumePlay').addEventListener('click', () => {
+      document.getElementById('btnCloseMenu').addEventListener('click', () => {
         sfx.click();
-        if (!state.hasActiveMatch || !state.mapGeo || state.ended) { showHomeScreen(); return; }
-        hideHomeScreen(); closeModals(true);
+        if (state.onHomeScreen || !canResumeBattle()) showHomeScreen();
+        else closeModals(true);
       });
+      document.getElementById('btnResumePlay').addEventListener('click', resumeBattle);
 
       document.querySelectorAll('.hub-tab').forEach(btn => btn.addEventListener('click', () => { sfx.click(); state.activeHubTab = btn.dataset.hub; renderHubMenu(); }));
       document.querySelectorAll('.region-btn').forEach(btn => btn.addEventListener('click', () => { sfx.click(); state.activeRegionFilter = btn.dataset.region; renderFreeCountryList(); }));
@@ -4997,7 +5009,7 @@
       document.getElementById('btnQuickRestart').addEventListener('click', () => {
         sfx.click();
         if (state.sessionType === 'multiplayer' && mpManager.room) {
-          mpManager.returnToRoomAfterMatch(); state.mpPhase = 'none';
+          mpManager.returnToRoomAfterMatch(); state.mpPhase = 'none'; state.hasActiveMatch = false;
           document.getElementById('spawnBanner').classList.add('hidden');
           document.getElementById('furyFrame').classList.remove('active');
           openMenu('multiplayer'); showToast('已返回多人自訂房間，雙方需重新準備！'); return;
@@ -5263,7 +5275,7 @@
       document.getElementById('btnEndPrimary').addEventListener('click', () => {
         sfx.click(); closeModals(false);
         if (state.sessionType === 'multiplayer' && mpManager.room) {
-          mpManager.returnToRoomAfterMatch(); state.mpPhase = 'none'; openMenu('multiplayer');
+          mpManager.returnToRoomAfterMatch(); state.mpPhase = 'none'; state.hasActiveMatch = false; openMenu('multiplayer');
           showToast('🏠 已回到多人自訂房間，雙方需重新準備！'); return;
         }
         if (state.sessionType === 'country_vs') { openMenu('country_vs'); return; }

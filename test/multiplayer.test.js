@@ -133,7 +133,9 @@ test('host can reclaim room within grace window after mobile disconnect and rece
 
     const created = waitFor(host1, 'ROOM_CREATED');
     host1.send(JSON.stringify({ type: 'CREATE_ROOM', senderId: room.hostId, payload: { room } }));
-    assert.equal((await created).payload.code, 'MAB789');
+    const { code, token } = (await created).payload;
+    assert.equal(code, 'MAB789');
+    assert.ok(token);
 
     // Host abruptly drops (e.g. switched to LINE to paste invite link)
     host1.close();
@@ -141,14 +143,15 @@ test('host can reclaim room within grace window after mobile disconnect and rece
     assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/health`)).json()).rooms, 1);
 
     // Guest taps invite link while host is briefly reconnecting -> queued cleanly!
-    guest.send(JSON.stringify({ type: 'JOIN_ROOM', senderId: 'u_mobguest99', payload: { code: 'MAB789', name: '手機好友' } }));
-    await new Promise(resolve => setTimeout(resolve, 60));
+    const pending = waitFor(guest, 'JOIN_PENDING');
+    guest.send(JSON.stringify({ type: 'JOIN_ROOM', senderId: 'u_mobguest99', payload: { code, name: '手機好友' } }));
+    const guestToken = (await pending).payload.token;
 
     // Host returns to browser and reclaims room -> receives ROOM_RECLAIMED + queued GUEST_JOIN_REQUEST
     const host2 = await connect(port); sockets.push(host2);
     const reclaimed = waitFor(host2, 'ROOM_RECLAIMED');
     const queuedJoin = waitFor(host2, 'GUEST_JOIN_REQUEST');
-    host2.send(JSON.stringify({ type: 'RECLAIM_ROOM', senderId: room.hostId, payload: { code: 'MAB789', room } }));
+    host2.send(JSON.stringify({ type: 'RECLAIM_ROOM', senderId: room.hostId, payload: { code, room, token } }));
     assert.equal((await reclaimed).payload.code, 'MAB789');
     assert.equal((await queuedJoin).senderId, 'u_mobguest99');
 
@@ -159,7 +162,12 @@ test('host can reclaim room within grace window after mobile disconnect and rece
     assert.equal((await synced).payload.players.length, 2);
 
     // Explicit leave destroys room immediately (0ms)
-    const destroyed = waitFor(guest, 'ROOM_DESTROYED', 1000);
+    guest.close();
+    const guest2 = await connect(port); sockets.push(guest2);
+    const rejoined = waitFor(guest2, 'ROOM_SYNC');
+    guest2.send(JSON.stringify({ type: 'REJOIN_ROOM', senderId: 'u_mobguest99', payload: { code, token: guestToken } }));
+    assert.equal((await rejoined).payload.players.length, 2);
+    const destroyed = waitFor(guest2, 'ROOM_DESTROYED', 1000);
     host2.send(JSON.stringify({ type: 'ROOM_DESTROYED', senderId: room.hostId, payload: { code: 'MAB789' } }));
     assert.equal((await destroyed).payload.code, 'MAB789');
     assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/health`)).json()).rooms, 0);

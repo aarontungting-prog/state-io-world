@@ -129,6 +129,8 @@
       this.wsPingTimer = null;
       this.wsReconnectTimer = null;
       this.wsReconnectAttempts = 0;
+      this.wsConnection = null;
+      this.wsSeatToken = null;
       this._manualLeaving = false;
       this._pendingWsJoin = null;
       this._pendingWsCreate = null;
@@ -178,8 +180,8 @@
           }
         });
 
-        window.addEventListener('beforeunload', () => {
-          if (this.room) this.leaveRoom(true);
+        window.addEventListener('pagehide', event => {
+          if (!event.persisted && this.room) this.leaveRoom(true);
         });
 
         // Mobile foreground return (e.g. back from LINE/Discord after sharing invite link) -> reconnect WS immediately!
@@ -415,12 +417,18 @@
     /* ============================================================================
      * WebSocket Transport
      * ============================================================================ */
-    _ensureWsConnected(strict = true) {
+    async _ensureWsConnected(strict = true) {
+      if (this.ws?.readyState === 1) return true;
+      this.wsConnection ??= this._openWs().finally(() => { this.wsConnection = null; });
+      try { return await this.wsConnection; }
+      catch (error) { if (strict) throw error; return false; }
+    }
+
+    _openWs() {
       return new Promise((resolve, reject) => {
         const url = this.wsUrl || getDefaultSameOriginWsUrl();
         if (!url) {
-          if (strict) reject(new Error('未設定 WebSocket 伺服器網址'));
-          else resolve(false);
+          reject(new Error('未設定 WebSocket 伺服器網址'));
           return;
         }
         if (this.ws && this.ws.readyState === 1) { resolve(true); return; }
@@ -434,13 +442,13 @@
           settled = true;
           clearTimeout(timeout);
           if (ok) resolve(true);
-          else if (strict) reject(err || new Error('無法連線至 WebSocket 伺服器'));
-          else resolve(false);
+          else reject(err || new Error('無法連線至 WebSocket 伺服器'));
         };
 
         const timeout = setTimeout(() => {
           this._setTransportState('ws', 'error', '伺服器連線逾時，請檢查網址或改用 P2P 模式');
           done(false, new Error('伺服器連線逾時'));
+          try { socket.close(); } catch {}
         }, 7000);
 
         let socket;
@@ -454,6 +462,7 @@
 
         this.ws = socket;
         socket.onopen = () => {
+          if (this.ws !== socket || settled) return;
           this._setTransportState('ws', 'connected', '已連線遊戲伺服器（支援跨手機即時對戰）');
           if (this.wsPingTimer) clearInterval(this.wsPingTimer);
           this.wsPingTimer = setInterval(() => {
@@ -462,10 +471,16 @@
             }
           }, 25000);
           try { socket.send(JSON.stringify({ type: 'LIST_ROOMS', senderId: this.clientId })); } catch {}
+          if (this.room && this.activeTransport === 'ws') {
+            const payload = { code: this.room.code, token: this.wsSeatToken };
+            if (this.isHost()) payload.room = this.room;
+            this._broadcast(this.isHost() ? 'RECLAIM_ROOM' : 'REJOIN_ROOM', payload);
+          }
           done(true);
         };
 
         socket.onmessage = (ev) => {
+          if (this.ws !== socket) return;
           try {
             const msg = JSON.parse(ev.data);
             this._handleWireMessage(msg);
@@ -478,6 +493,8 @@
         };
 
         socket.onclose = () => {
+          done(false, new Error('伺服器連線已中斷'));
+          if (this.ws !== socket) return;
           if (this.wsPingTimer) { clearInterval(this.wsPingTimer); this.wsPingTimer = null; }
           if (this.ws === socket) this.ws = null;
           if (this._pendingWsJoin) {
@@ -534,11 +551,6 @@
       if (!ok || !this.room) {
         if (this.room && this.activeTransport === 'ws' && !this._manualLeaving) this._scheduleWsReconnect();
         return;
-      }
-      if (this.isHost()) {
-        this._broadcast('RECLAIM_ROOM', { code: this.room.code, room: this.room });
-      } else {
-        this._broadcast('REJOIN_ROOM', { code: this.room.code });
       }
     }
 
@@ -792,7 +804,13 @@
         return;
       }
 
+      if (type === 'JOIN_PENDING' && this._pendingWsJoin && payload?.code === this._pendingWsJoin.code) {
+        this.wsSeatToken = payload.token;
+        return;
+      }
+
       if (type === 'ROOM_CREATED' && this._pendingWsCreate && payload?.code === this._pendingWsCreate.code) {
+        this.wsSeatToken = payload.token;
         const resolve = this._pendingWsCreate.resolve;
         this._pendingWsCreate = null;
         resolve(true);
@@ -890,6 +908,7 @@
         if (!payload || !payload.code) return;
         // Resolve pending online join!
         if (this._pendingWsJoin && payload.code === this._pendingWsJoin.code) {
+          if (!payload.players?.some(player => player.id === this.clientId)) return;
           this.room = payload;
           const res = this._pendingWsJoin.resolve;
           this._pendingWsJoin = null;
@@ -913,6 +932,10 @@
       }
 
       if (type === 'ROOM_DESTROYED') {
+        if (this._pendingWsJoin && payload?.code === this._pendingWsJoin.code) {
+          this._pendingWsJoin.reject(new Error('房間已關閉'));
+          this._pendingWsJoin = null;
+        }
         if (this.room && payload && payload.code === this.room.code) {
           const oldCode = this.room.code;
           this.room = null;
@@ -1104,8 +1127,9 @@
           return await new Promise((resolve) => {
             const timer = setTimeout(() => {
               this._pendingWsJoin = null;
+              this._broadcast('GUEST_LEFT', { code, playerId: this.clientId });
               resolve({ ok: false, error: `加入房號「${code}」逾時，請確認房號是否正確` });
-            }, 8000);
+            }, 25000);
             this._pendingWsJoin = {
               code,
               resolve: (val) => { clearTimeout(timer); resolve(val); },
